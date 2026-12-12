@@ -19,7 +19,7 @@
  *  IT IS FREE
  *  ----------
  *  Get a key at https://aistudio.google.com/apikey (Google account, no credit card).
- *  The free tier allows about 500 questions per day with Google Search. If you reach the
+ *  The free tier allows a limited number of questions per day (about 20 in late 2026; Google changes it). If you reach the
  *  limit, Elyssa tells you; it works again the next day. Free-tier questions may be used by
  *  Google to improve its products: do not type private information.
  *
@@ -51,7 +51,7 @@
 //  SETTINGS - you can change these
 // =====================================================================================
 
-// gemini-2.5-flash-lite: free WITH Google Search (about 500 questions per day).
+// gemini-2.5-flash-lite: free WITH Google Search (about 20 questions per day in late 2026).
 // For more "intelligence" without Google Search, use "gemini-3.8-flash" and set
 // USE_GOOGLE_SEARCH to false (also free).
 const char *MODEL = "gemini-2.5-flash-lite";

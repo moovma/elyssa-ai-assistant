@@ -2,7 +2,7 @@
 
 Talk to **Elyssa**, Moovma's ESP32-S3 board, in the Arduino Serial Monitor. She answers in her own
 cheerful voice, can look things up on the internet, and remembers what you teach her.
-**Free**: no credit card, about 500 questions per day.
+**Free**: no credit card. Google's free tier currently allows about 20 questions per day (see "Good to know").
 
 ```
 You: who are you?
@@ -17,6 +17,10 @@ Elyssa: My father is Bejaoui Hamza, he created me!
 ```
 
 ![Elyssa answering in the Arduino Serial Monitor](docs/images/serial_monitor_chat.jpg)
+
+**Real answers** (recorded with `tools/demo.py`):
+
+![Elyssa's real answers](docs/images/demo_answers.png)
 
 ## ⬇️ Download
 
@@ -72,6 +76,16 @@ Examples of things to teach:
 /teach My best friend is the Elyssa drone
 ```
 
+## Demo script
+`tools/demo.py` asks Elyssa a list of questions over USB and prints her answers (handy to test her
+or show her off). Close the Serial Monitor first, then:
+```
+pip install pyserial
+python tools/demo.py COM27
+python tools/demo.py COM27 my_questions.txt
+```
+Each question uses one of your free daily questions.
+
 ## Change her personality
 Open the sketch and edit the text `PERSONALITY` near the top. It describes who Elyssa is and
 how she talks. Change it, upload, and she becomes a different character.
@@ -89,7 +103,7 @@ Every line of the sketch is explained in its comments.
 ## Good to know
 - **Under the hood**, Elyssa's brain is Google's Gemini AI. The personality makes it talk as
   Elyssa, but if someone sincerely asks, she says she is an AI.
-- **Free tier limits**: when you reach the daily limit, Elyssa says so; it works again the next day.
+- **Free tier limits**: Google allows about 20 questions per day per key on the free tier (it changes; check https://ai.dev/rate-limit). When you reach it, Elyssa says so and works again later.
 - **Privacy**: on the free tier, Google may use your questions to improve its products. Don't
   type private information.
 - **Your key** is stored only on your board. Don't share it or put it in code you publish.
