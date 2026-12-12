@@ -16,6 +16,8 @@ You: who is your father?
 Elyssa: My father is Bejaoui Hamza, he created me!
 ```
 
+![Elyssa answering in the Arduino Serial Monitor](docs/images/serial_monitor_chat.jpg)
+
 ## ⬇️ Download
 
 **[Click here to download the project (ZIP)](https://github.com/moovma/elyssa-ai-assistant/archive/refs/heads/main.zip)**
