@@ -56,7 +56,7 @@ Keep the file inside that folder: Arduino needs the folder and the file to have 
    on Elyssa: she asks only once.
 8. **Talk to her!**
 
-LED: blue = thinking, green = ready, red = problem.
+LED: blue **breathing** = thinking, pink **flickering with each letter** = talking, green = ready, red = problem.
 
 ## Commands
 

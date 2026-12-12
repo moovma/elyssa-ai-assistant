@@ -125,10 +125,67 @@ String memory = "";                      // facts taught with /teach, one per li
 //  SMALL HELPERS
 // =====================================================================================
 
-// RGB LED on Elyssa (Moovma helper): blue = thinking, green = ready, red = problem
-void ledReady()    { setLedColor(ELYSSA_GREEN); }
-void ledThinking() { setLedColor(ELYSSA_BLUE); }
-void ledError()    { setLedColor(ELYSSA_RED); }
+// =====================================================================================
+//  THE LED IS ELYSSA'S FACE
+//    ready    = soft green
+//    thinking = blue that BREATHES (slowly brighter and dimmer) while she waits for Google
+//    talking  = pink that FLICKERS with each letter she says, like a mouth moving
+//    problem  = red
+//
+//  Why a separate task? While Elyssa waits for the answer, http.POST() blocks the main
+//  program for several seconds. A FreeRTOS task is a second little program that runs at
+//  the same time (on the other core), so the LED keeps breathing during the wait.
+//  setLedRGB(r, g, b) is the Moovma helper: each colour 0..255 (PWM brightness).
+// =====================================================================================
+
+enum LedMode { LED_READY, LED_THINKING, LED_TALKING, LED_ERROR };
+volatile LedMode ledMode = LED_ERROR;
+volatile int talkLevel = 0;          // 0..255, set by each printed letter while talking
+
+void ledTask(void *) {
+  float mouth = 0;                   // smoothed talk level (a real mouth does not jump)
+  while (true) {
+    float t = millis() / 1000.0;
+    switch (ledMode) {
+      case LED_READY:    setLedRGB(0, 60, 0); break;
+      case LED_ERROR:    setLedRGB(200, 0, 0); break;
+      case LED_THINKING: {
+        // breathing: a cosine wave, one breath every 2 seconds, never fully off
+        float breath = 0.5 - 0.5 * cos(t * 2 * PI / 2.0);
+        setLedRGB(0, 0, 10 + breath * 245);
+        break;
+      }
+      case LED_TALKING: {
+        mouth += (talkLevel - mouth) * 0.5;      // follow the letters, smoothly
+        talkLevel = talkLevel * 0.8;             // fade if she stops "speaking"
+        setLedRGB(mouth, mouth * 0.15, mouth * 0.6);   // pink
+        break;
+      }
+    }
+    delay(20);                       // 50 updates per second: smooth to the eye
+  }
+}
+
+void ledReady()    { ledMode = LED_READY; }
+void ledThinking() { ledMode = LED_THINKING; }
+void ledError()    { ledMode = LED_ERROR; }
+
+// Print the answer letter by letter, like she is speaking, and move the LED "mouth":
+// vowels open it wide, consonants half, spaces and punctuation close it.
+void say(const String &text) {
+  ledMode = LED_TALKING;
+  for (unsigned int i = 0; i < text.length(); i++) {
+    char c = text[i];
+    Serial.print(c);
+    char low = tolower(c);
+    if (strchr("aeiouy", low))   talkLevel = 255;
+    else if (isalpha(low))       talkLevel = 140;
+    else if (c == ' ')           talkLevel = 10;
+    else                         talkLevel = 0;     // . , ! ? : a little pause
+    delay(strchr(".!?", c) ? 180 : 18);             // longer pause at the end of a sentence
+  }
+  Serial.println();
+}
 
 // Wait until the user types a line and presses Enter, then return it (without spaces
 // around). If "hidden" is true, show stars instead of the text (for passwords and keys).
@@ -358,6 +415,8 @@ void printHelp() {
 
 void setup() {
   Serial.begin(115200);
+  // start the LED "face" on core 0 (the main program runs on core 1)
+  xTaskCreatePinnedToCore(ledTask, "led", 3072, nullptr, 1, nullptr, 0);
   ledError();
   delay(1500);                       // time to open the Serial Monitor
   Serial.println("\n*** Elyssa AI assistant ***");
@@ -397,10 +456,15 @@ void loop() {
     ledThinking();
     Serial.println("Elyssa is thinking...");
     String answer = askAI(question);
-    answer.startsWith("[") ? ledError() : ledReady();
     Serial.println();
     Serial.print("Elyssa: ");
-    Serial.println(answer);
+    if (answer.startsWith("[")) {      // an error message: just print it, LED red
+      ledError();
+      Serial.println(answer);
+    } else {
+      say(answer);                     // typewriter + talking LED
+      ledReady();
+    }
   }
   Serial.print("\nYou: ");
 }
