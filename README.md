@@ -87,26 +87,61 @@ python tools/demo.py COM27 my_questions.txt
 Each question uses one of your free daily questions.
 
 ## Change her personality
-Open the sketch and edit the text `PERSONALITY` near the top. It describes who Elyssa is and
-how she talks. Change it, upload, and she becomes a different character.
+Open the sketch and edit the text `PERSONALITY` near the top. It describes who Elyssa is, how she
+talks and what she knows about herself (chip, pins, sensors, Moovma, her projects). Change it,
+upload, and she becomes a different character.
+
+## Change the Wi-Fi or the API key
+Type `/setup` in the Serial Monitor and enter the Wi-Fi name, password and key again.
+Your `/teach` memory is kept.
+
+**Reached the daily limit?** Google counts the free limit per *project*, not per key: a second key
+in the same project shares the same limit. Wait until it resets, or create a key in a new project
+(aistudio.google.com/apikey > Create API key > *Create API key in new project*), or switch model
+(see "Good to know").
 
 ## How it works
-1. Elyssa joins your Wi-Fi.
-2. Your question goes over an encrypted HTTPS connection to Google's Gemini AI (free tier),
-   with Google Search turned on, together with Elyssa's personality and what you taught her.
-3. The answer comes back as JSON; Elyssa prints the text.
-4. The conversation is kept on the server: Elyssa only sends the id of the last answer, so
-   follow-up questions work without using her small memory.
+
+```
+ You type a question
+        |
+        v
+ Elyssa (ESP32-S3) --- Wi-Fi + HTTPS ---> Google Gemini AI (+ Google Search)
+   | personality + taught facts + question         |
+   |<------------------ answer (JSON) -------------+
+   v
+ Prints the answer letter by letter, LED "talks"
+```
+
+1. **Settings in flash.** The first time, Elyssa asks for the Wi-Fi name, password and API key and
+   saves them in her flash memory (the `Preferences` library). Uploading new code does not erase
+   them, so she connects by herself at every start. `/setup` changes them.
+2. **Personality.** With every question she sends `PERSONALITY` (who she is, a girl, facts about her
+   board) plus everything taught with `/teach`. Each question also carries a short reminder of her
+   voice, because small AI models with Google Search tend to forget it and answer like a search
+   engine.
+3. **Own facts first.** For questions about herself, Moovma or her father Bejaoui Hamza she uses only
+   her own facts, never web results (they can be about other people with the same name).
+4. **Conversation.** Google keeps the conversation: Elyssa only sends the id of the last answer, so
+   follow-up questions work without using her small memory. `/new` starts a fresh one.
+5. **The LED is her face.** A FreeRTOS task on the second core animates the RGB LED with
+   `setLedRGB()`: blue **breathing** while she waits for the answer, a pink **mouth** while she
+   talks (bright on vowels, dimmer on consonants, dark at spaces), green when ready, red on errors.
 
 Every line of the sketch is explained in its comments.
 
 ## Good to know
 - **Under the hood**, Elyssa's brain is Google's Gemini AI. The personality makes it talk as
   Elyssa, but if someone sincerely asks, she says she is an AI.
-- **Free tier limits**: Google allows about 20 questions per day per key on the free tier (it changes; check https://ai.dev/rate-limit). When you reach it, Elyssa says so and works again later.
+- **Free tier limits**: about 20 questions per day with `gemini-2.5-flash-lite` + Google Search
+  (Google changes it; check https://ai.dev/rate-limit). When you reach it, Elyssa says so and the
+  LED turns red.
+- **Other model**: set `MODEL` to `"gemini-3.8-flash"` and `USE_GOOGLE_SEARCH` to `false`. It has
+  its own daily limit and is smarter, but cannot search the internet (no weather or news).
 - **Privacy**: on the free tier, Google may use your questions to improve its products. Don't
   type private information.
-- **Your key** is stored only on your board. Don't share it or put it in code you publish.
+- **Your key** is stored only on your board. Don't share it or put it in code you publish. Before
+  giving a board away, erase the flash (Tools > Erase All Flash Before Sketch Upload).
 
 ## Ideas to go further
 - Show answers on a small OLED screen
