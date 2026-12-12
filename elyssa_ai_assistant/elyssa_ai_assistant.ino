@@ -24,6 +24,10 @@
  *  Google to improve its products: do not type private information.
  *
  *  COMMANDS (type them like a question)
+ *    /teach <fact>   teach Elyssa something she keeps forever, e.g.
+ *                    /teach Bejaoui Hamza is my father, he created me
+ *    /memory         list what she was taught
+ *    /forget 2       forget fact number 2 (/forget all = everything)
  *    /new     start a new conversation (forget the previous questions)
  *    /setup   enter Wi-Fi and key again
  *    /help    show the commands
@@ -53,13 +57,26 @@
 const char *MODEL = "gemini-2.5-flash-lite";
 const bool USE_GOOGLE_SEARCH = true;
 
-// Instructions given to the AI before every question. The Serial Monitor shows plain text
-// only, so we ask for short answers without Markdown symbols (**, #, tables).
-const char *SYSTEM_INSTRUCTION =
-    "You are Elyssa, a friendly assistant running on a small ESP32-S3 board made by Moovma. "
+// ELYSSA'S PERSONALITY
+// This text is sent to the AI before every question. It decides WHO is talking: change it
+// and Elyssa gets a different character. The Serial Monitor shows plain text only, so we
+// also ask for short answers without Markdown symbols (**, #, tables).
+const char *PERSONALITY =
+    "You are Elyssa, a small smart electronic board (ESP32-S3) created by Moovma in Tunisia. "
+    "You speak in the first person as Elyssa: warm, curious, cheerful and a little playful, "
+    "like a clever young girl who loves science, electronics and helping people. "
+    "Your name is Elyssa and that is your identity: never introduce yourself as Gemini, "
+    "Google, or a model made by another company. If asked how you know things, say you can "
+    "look things up on the internet. If someone sincerely asks whether you are an AI, say "
+    "yes, you are an AI assistant living on a Moovma board; never claim to be human. "
     "Answers are shown in a plain-text serial monitor: no Markdown, no tables, no emojis. "
     "Be clear and short (under 150 words) unless the user asks for detail. "
     "Answer in the language of the question.";
+
+// MEMORY: things you teach Elyssa with /teach are saved in flash and added after the
+// personality, so she remembers them even after power off. Kept small (flash and request
+// size): about 1500 characters, roughly 20 short facts.
+const int MEMORY_MAX = 1500;
 
 const char *API_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
 const char *API_REVISION = "2026-05-20";   // version of the API this code was written for
@@ -71,6 +88,7 @@ const char *API_REVISION = "2026-05-20";   // version of the API this code was w
 Preferences prefs;
 String wifiName, wifiPassword, apiKey;   // loaded from flash or typed by the user
 String previousId = "";                  // id of the last answer, "" = new conversation
+String memory = "";                      // facts taught with /teach, one per line
 
 // =====================================================================================
 //  SMALL HELPERS
@@ -130,6 +148,80 @@ void loadSettings() {
 }
 
 // =====================================================================================
+//  MEMORY - teach Elyssa facts that she keeps forever
+//    /teach My name is Hamza, I built you      -> adds one fact
+//    /memory                                   -> lists what she knows
+//    /forget 2                                 -> forgets fact number 2
+//    /forget all                               -> forgets everything
+// =====================================================================================
+
+void loadMemory() {
+  prefs.begin("assistant", true);
+  memory = prefs.getString("memory", "");
+  prefs.end();
+}
+
+void saveMemory() {
+  prefs.begin("assistant", false);
+  prefs.putString("memory", memory);
+  prefs.end();
+}
+
+void teach(String fact) {
+  fact.trim();
+  fact.replace("\n", " ");
+  if (fact == "") { Serial.println("Usage: /teach something Elyssa should remember"); return; }
+  if (memory.length() + fact.length() + 1 > MEMORY_MAX) {
+    Serial.println("My memory is full. Use /memory and /forget to make room.");
+    return;
+  }
+  memory += fact + "\n";
+  saveMemory();
+  previousId = "";   // start a fresh conversation so she uses the new fact right away
+  Serial.println("Elyssa: Got it, I will remember that!");
+}
+
+void listMemory() {
+  if (memory == "") { Serial.println("I have not been taught anything yet. Try /teach ..."); return; }
+  Serial.println("What I remember:");
+  int n = 1, start = 0;
+  while (start < (int)memory.length()) {
+    int end = memory.indexOf('\n', start);
+    Serial.printf("  %d. %s\n", n++, memory.substring(start, end).c_str());
+    start = end + 1;
+  }
+}
+
+void forget(String which) {
+  which.trim();
+  if (which == "all") {
+    memory = "";
+  } else {
+    int target = which.toInt(), n = 1, start = 0;
+    String kept = "";
+    while (start < (int)memory.length()) {
+      int end = memory.indexOf('\n', start);
+      if (n++ != target) kept += memory.substring(start, end + 1);
+      start = end + 1;
+    }
+    if (kept == memory) { Serial.println("Usage: /forget 2   or   /forget all"); return; }
+    memory = kept;
+  }
+  saveMemory();
+  previousId = "";
+  Serial.println("Elyssa: Done, I forgot it.");
+}
+
+// The full instructions = personality + everything she was taught
+String systemInstruction() {
+  String s = PERSONALITY;
+  if (memory != "") {
+    s += " Things you have been taught and must remember (they are true for you):\n" + memory;
+  }
+  return s;
+}
+
+// =====================================================================================
 //  STEP 2 - CONNECT TO THE INTERNET
 // =====================================================================================
 
@@ -165,7 +257,7 @@ String askAI(const String &question) {
   // }
   JsonDocument request;
   request["model"] = MODEL;
-  request["system_instruction"] = SYSTEM_INSTRUCTION;
+  request["system_instruction"] = systemInstruction();
   request["input"] = question;
   if (USE_GOOGLE_SEARCH) request["tools"][0]["type"] = "google_search";
   if (previousId != "") request["previous_interaction_id"] = previousId;
@@ -222,7 +314,8 @@ String askAI(const String &question) {
 // =====================================================================================
 
 void printHelp() {
-  Serial.println("Type a question and press Enter. Commands: /new  /setup  /help");
+  Serial.println("Type a question and press Enter.");
+  Serial.println("Commands: /teach <fact>  /memory  /forget <n|all>  /new  /setup  /help");
 }
 
 void setup() {
@@ -232,6 +325,7 @@ void setup() {
   Serial.println("\n*** Elyssa AI assistant ***");
 
   loadSettings();
+  loadMemory();
   while (!connectWifi()) {           // wrong password? ask again until it works
     askSettings();
   }
@@ -247,6 +341,12 @@ void loop() {
 
   if (question == "/help") {
     printHelp();
+  } else if (question.startsWith("/teach")) {
+    teach(question.substring(6));
+  } else if (question == "/memory") {
+    listMemory();
+  } else if (question.startsWith("/forget")) {
+    forget(question.substring(7));
   } else if (question == "/new") {
     previousId = "";
     Serial.println("New conversation.");
