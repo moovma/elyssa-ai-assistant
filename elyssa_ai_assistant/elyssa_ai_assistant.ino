@@ -1,0 +1,268 @@
+/*
+ * =====================================================================================
+ *  ELYSSA AI ASSISTANT - ask questions in the Serial Monitor, Elyssa answers
+ * =====================================================================================
+ *
+ *  Board:   Tools > Board > Moovma > Elyssa
+ *  Library: ArduinoJson (Sketch > Include Library > Manage Libraries > "ArduinoJson")
+ *  Monitor: 115200 baud, line ending "Newline" (or "Both NL & CR")
+ *
+ *  WHAT IT DOES
+ *  ------------
+ *  1. The first time, it asks for your Wi-Fi name, Wi-Fi password and a free Gemini API
+ *     key, and saves them in Elyssa's flash memory (asked only once).
+ *  2. It connects to the internet.
+ *  3. You type a question, press Enter. Elyssa sends it to Google's Gemini AI, which can
+ *     search Google for fresh information (like Google's "AI Mode"), and prints the answer.
+ *  4. It remembers the conversation, so you can ask follow-up questions.
+ *
+ *  IT IS FREE
+ *  ----------
+ *  Get a key at https://aistudio.google.com/apikey (Google account, no credit card).
+ *  The free tier allows about 500 questions per day with Google Search. If you reach the
+ *  limit, Elyssa tells you; it works again the next day. Free-tier questions may be used by
+ *  Google to improve its products: do not type private information.
+ *
+ *  COMMANDS (type them like a question)
+ *    /new     start a new conversation (forget the previous questions)
+ *    /setup   enter Wi-Fi and key again
+ *    /help    show the commands
+ *
+ *  HOW IT TALKS TO THE AI (the big picture)
+ *  ----------------------------------------
+ *    Elyssa --HTTPS--> generativelanguage.googleapis.com/v1beta/interactions
+ *    We send a small JSON text:  {"model": "...", "input": "your question", ...}
+ *    Google answers with JSON that contains the answer text.
+ *    Google keeps the conversation on its side: we only send back the "id" of the previous
+ *    answer, so Elyssa does not need to store the whole conversation in its small memory.
+ */
+
+#include <WiFi.h>
+#include <NetworkClientSecure.h>  // HTTPS: encrypted connection, checks Google's certificate
+#include <HTTPClient.h>           // sends web requests (POST) and reads the reply
+#include <Preferences.h>          // saves Wi-Fi and key in flash, kept after power off
+#include <ArduinoJson.h>          // builds and reads JSON text easily
+
+// =====================================================================================
+//  SETTINGS - you can change these
+// =====================================================================================
+
+// gemini-2.5-flash-lite: free WITH Google Search (about 500 questions per day).
+// For more "intelligence" without Google Search, use "gemini-3.8-flash" and set
+// USE_GOOGLE_SEARCH to false (also free).
+const char *MODEL = "gemini-2.5-flash-lite";
+const bool USE_GOOGLE_SEARCH = true;
+
+// Instructions given to the AI before every question. The Serial Monitor shows plain text
+// only, so we ask for short answers without Markdown symbols (**, #, tables).
+const char *SYSTEM_INSTRUCTION =
+    "You are Elyssa, a friendly assistant running on a small ESP32-S3 board made by Moovma. "
+    "Answers are shown in a plain-text serial monitor: no Markdown, no tables, no emojis. "
+    "Be clear and short (under 150 words) unless the user asks for detail. "
+    "Answer in the language of the question.";
+
+const char *API_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
+const char *API_REVISION = "2026-05-20";   // version of the API this code was written for
+
+// =====================================================================================
+//  GLOBAL VARIABLES
+// =====================================================================================
+
+Preferences prefs;
+String wifiName, wifiPassword, apiKey;   // loaded from flash or typed by the user
+String previousId = "";                  // id of the last answer, "" = new conversation
+
+// =====================================================================================
+//  SMALL HELPERS
+// =====================================================================================
+
+// RGB LED on Elyssa (Moovma helper): blue = thinking, green = ready, red = problem
+void ledReady()    { setLedColor(ELYSSA_GREEN); }
+void ledThinking() { setLedColor(ELYSSA_BLUE); }
+void ledError()    { setLedColor(ELYSSA_RED); }
+
+// Wait until the user types a line and presses Enter, then return it (without spaces
+// around). If "hidden" is true, show stars instead of the text (for passwords and keys).
+String readLine(bool hidden = false) {
+  String line = "";
+  while (true) {
+    while (!Serial.available()) delay(10);
+    char c = Serial.read();
+    if (c == '\r') continue;        // ignore carriage return
+    if (c == '\n') break;           // Enter pressed: the line is complete
+    line += c;
+  }
+  line.trim();
+  Serial.println(hidden ? String("********") : line);   // echo what was typed
+  return line;
+}
+
+// =====================================================================================
+//  STEP 1 - SETUP: ask for Wi-Fi and key once, then remember them
+// =====================================================================================
+
+void askSettings() {
+  Serial.println();
+  Serial.println("=== Setup ===");
+  Serial.print("Wi-Fi name: ");
+  wifiName = readLine();
+  Serial.print("Wi-Fi password: ");
+  wifiPassword = readLine(true);
+  Serial.println("Free Gemini API key (get one at https://aistudio.google.com/apikey):");
+  Serial.print("API key: ");
+  apiKey = readLine(true);
+
+  prefs.begin("assistant", false);   // "assistant" = our storage area, false = read/write
+  prefs.putString("ssid", wifiName);
+  prefs.putString("pass", wifiPassword);
+  prefs.putString("key", apiKey);
+  prefs.end();
+  Serial.println("Saved. Type /setup later to change them.");
+}
+
+void loadSettings() {
+  prefs.begin("assistant", true);    // true = read only
+  wifiName = prefs.getString("ssid", "");
+  wifiPassword = prefs.getString("pass", "");
+  apiKey = prefs.getString("key", "");
+  prefs.end();
+  if (wifiName == "" || apiKey == "") askSettings();   // nothing saved yet
+}
+
+// =====================================================================================
+//  STEP 2 - CONNECT TO THE INTERNET
+// =====================================================================================
+
+bool connectWifi() {
+  Serial.printf("Connecting to \"%s\"", wifiName.c_str());
+  WiFi.mode(WIFI_STA);               // station = join an existing network (your router)
+  WiFi.begin(wifiName.c_str(), wifiPassword.c_str());
+  for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) {   // up to 20 s
+    delay(500);
+    Serial.print(".");
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("\nCould not connect. Check the name and password (type /setup).");
+    return false;
+  }
+  Serial.printf("\nConnected, IP %s\n", WiFi.localIP().toString().c_str());
+  return true;
+}
+
+// =====================================================================================
+//  STEP 3 - ASK THE AI
+//  Builds the request, sends it over HTTPS, reads the answer out of the reply.
+// =====================================================================================
+
+String askAI(const String &question) {
+  // ---- Build the request JSON ----
+  // {
+  //   "model": "gemini-2.5-flash-lite",
+  //   "system_instruction": "...",
+  //   "input": "the question",
+  //   "tools": [{"type": "google_search"}],          (only if search is on)
+  //   "previous_interaction_id": "..."               (only for follow-up questions)
+  // }
+  JsonDocument request;
+  request["model"] = MODEL;
+  request["system_instruction"] = SYSTEM_INSTRUCTION;
+  request["input"] = question;
+  if (USE_GOOGLE_SEARCH) request["tools"][0]["type"] = "google_search";
+  if (previousId != "") request["previous_interaction_id"] = previousId;
+  String body;
+  serializeJson(request, body);
+
+  // ---- Send it over HTTPS ----
+  NetworkClientSecure secure;
+  secure.useBuiltinCACertBundle();   // check the server really is Google (no fake server)
+  HTTPClient http;
+  http.setTimeout(60000);            // searching can take several seconds
+  if (!http.begin(secure, API_URL)) return "[error] could not open the connection";
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("x-goog-api-key", apiKey);   // your key, sent encrypted
+  http.addHeader("Api-Revision", API_REVISION);
+
+  int status = http.POST(body);      // send, then wait for the reply
+  String reply = http.getString();
+  http.end();
+
+  if (status <= 0) return "[error] no reply from the server (" + http.errorToString(status) + ")";
+
+  // ---- Read the reply JSON ----
+  JsonDocument answer;
+  DeserializationError err = deserializeJson(answer, reply);
+  if (err) return "[error] could not read the reply (" + String(err.c_str()) + ")";
+
+  // Errors come back as {"error": {"code": 429, "message": "..."}}
+  if (status != 200) {
+    String message = answer["error"]["message"] | "unknown error";
+    if (status == 429) return "[limit] Free daily limit reached, try again tomorrow. (" + message + ")";
+    if (status == 400 || status == 403) return "[error] " + message + " (check your key with /setup)";
+    return "[error " + String(status) + "] " + message;
+  }
+
+  // Remember this answer's id: the next question continues the same conversation.
+  previousId = answer["id"] | "";
+
+  // The reply contains "steps". The answer is in the step of type "model_output":
+  //   "steps": [ ..., {"type": "model_output", "content": [{"type": "text", "text": "..."}]} ]
+  String text = "";
+  for (JsonObject step : answer["steps"].as<JsonArray>()) {
+    if (step["type"] != "model_output") continue;
+    for (JsonObject part : step["content"].as<JsonArray>()) {
+      if (part["type"] == "text") text += part["text"].as<String>();
+    }
+  }
+  if (text == "") return "[error] the reply had no text";
+  return text;
+}
+
+// =====================================================================================
+//  SETUP AND LOOP
+// =====================================================================================
+
+void printHelp() {
+  Serial.println("Type a question and press Enter. Commands: /new  /setup  /help");
+}
+
+void setup() {
+  Serial.begin(115200);
+  ledError();
+  delay(1500);                       // time to open the Serial Monitor
+  Serial.println("\n*** Elyssa AI assistant ***");
+
+  loadSettings();
+  while (!connectWifi()) {           // wrong password? ask again until it works
+    askSettings();
+  }
+  ledReady();
+  printHelp();
+  Serial.print("\nYou: ");
+}
+
+void loop() {
+  if (!Serial.available()) return;   // nothing typed yet
+  String question = readLine();
+  if (question == "") { Serial.print("You: "); return; }
+
+  if (question == "/help") {
+    printHelp();
+  } else if (question == "/new") {
+    previousId = "";
+    Serial.println("New conversation.");
+  } else if (question == "/setup") {
+    askSettings();
+    WiFi.disconnect();
+    while (!connectWifi()) askSettings();
+  } else {
+    if (WiFi.status() != WL_CONNECTED) connectWifi();   // Wi-Fi dropped: reconnect
+    ledThinking();
+    Serial.println("Elyssa is thinking...");
+    String answer = askAI(question);
+    answer.startsWith("[") ? ledError() : ledReady();
+    Serial.println();
+    Serial.print("Elyssa: ");
+    Serial.println(answer);
+  }
+  Serial.print("\nYou: ");
+}
